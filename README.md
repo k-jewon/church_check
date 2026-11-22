@@ -63,11 +63,11 @@ npm run dev          # http://localhost:3000
 | 대상 | 산출물 | 처리 |
 |---|---|---|
 | **Windows** | `church_check.exe` + `서버실행.bat` | Authenticode 서명 제거 → blob 주입 |
-| **macOS** | `church_check` + `서버실행.command` | 유니버설→호스트 arch로 thin → blob 주입 → ad-hoc 재서명 |
+| **macOS** | `church_check` + `서버실행.command` + `church_check.app` + `-mac-arm64.dmg` | 유니버설→호스트 arch로 thin → blob 주입 → ad-hoc 재서명 → dmg 포장(`hdiutil`, macOS 기본 내장) |
 
 ### 사전 준비 (1회)
 1. **Node.js 24.x 설치** — 빌드하려는 OS에서(개발·검증 버전, `node:sqlite` 무플래그 동작, 최소 22.5+). [nodejs.org](https://nodejs.org) → `node -v` 확인.
-2. **macOS만**: `codesign`·`lipo` 필요(Xcode Command Line Tools). 대개 설치돼 있고, 없으면 `xcode-select --install`.
+2. **macOS만**: `codesign`·`lipo` 필요(Xcode Command Line Tools). 대개 설치돼 있고, 없으면 `xcode-select --install`. Mac이 없으면 GitHub Actions의 **build-mac** 워크플로우(`Actions` → 수동 실행, `macos-latest` 러너)가 같은 산출물을 만들어 릴리스에 올린다.
 3. **Windows 빌드 머신만**: 설치 마법사(`setup.exe`)를 만들려면 Inno Setup를 1회 설치 — `winget install --id JRSoftware.InnoSetup`. 없으면 setup.exe 없이 zip만 나온다.
 4. 소스 가져오기 + **빌드 도구 포함** 의존성 설치:
    ```
@@ -85,19 +85,23 @@ esbuild 번들 → SEA blob 생성 → 런타임 복사·서명 → blob 주입 
 release/
 ├── church_check(.exe)              # Node 런타임 내장 (Chromium 미포함, ~90–130MB)
 ├── 서버실행.bat / .command       # 더블클릭 실행 (OS별) — 콘솔 창 모드
+├── 설치.command                  # macOS: dmg 안의 설치 프로그램 — ~/Applications/church_check에 복사 + 암호 저장 (Windows setup.exe에 대응)
 ├── electron/  shell/             # Windows: Electron 운영 창(서버 시작·멈춤·업데이트·암호 변경). zip에는 안 들어감
+├── church_check.app              # macOS: 같은 운영 창을 .app 번들로 동봉. zip에는 안 들어감(갱신은 dmg 재복사)
 ├── 서버시작.vbs                  # Windows: electron이 없을 때 폴백 — 콘솔 창 없이 서버를 켜고 브라우저 창을 열기
-├── 서버멈춤.bat                  # Windows: hidden 서버와 터널 자식을 함께 멈춤
-├── 백업.bat / 복구.bat           # 서버를 끈 채 DB·실행파일 백업과 되돌리기 (Windows)
-├── 마이그레이션.bat               # 백업한 뒤 DB 스키마를 올린다 (Windows)
-├── 업데이트.bat / 업데이트.ps1   # 최신 릴리스로 실행파일·자산만 교체 (config.json·data 보존)
+├── 서버멈춤.bat / .command       # hidden 서버와 터널 자식(cloudflared)을 함께 멈춤
+├── 백업.bat / .command           # 서버를 끈 채 DB·실행파일 백업과 되돌리기
+├── 마이그레이션.bat / .command   # 백업한 뒤 DB 스키마를 올린다
+├── 업데이트.bat / .ps1 / .command # 최신 릴리스로 실행파일·자산만 교체 (config.json·data 보존)
 ├── cloudflared(.exe)               # 폰 접속(QR) 터널 — 자동 동봉
 ├── public/  template/              # 정적 자산 (실행파일 옆에 있어야 함)
 └── config.example.json
 ```
 중간 산출물은 `build/` 에서 만들고 빌드 끝에 지운다. cloudflared 는 `.cache/` 에 보관돼 재빌드 시 다시 받지 않는다. `dist/` 는 `npm run build`(tsc) 전용이라 배포와 섞이지 않는다.
 
-같은 내용을 담은 **배포용 zip**(`church_check-<버전>-win.zip` / `-mac-arm64.zip`)도 프로젝트 루트에 함께 생성된다. 압축을 풀면 버전명 폴더 하나가 나온다(약 52MB → 해제 시 ~151MB). zip에는 서버 자산만 담는다 — Electron은 setup.exe에만 동봉된다.
+같은 내용을 담은 **배포용 zip**(`church_check-<버전>-win.zip` / `-mac-arm64.zip`)도 프로젝트 루트에 함께 생성된다. 압축을 풀면 버전명 폴더 하나가 나온다(약 52MB → 해제 시 ~151MB). zip에는 서버 자산만 담는다 — 운영 창 실행파일은 창이 실행 중이면 잠겨 있어 교체할 수 없다(Windows는 `setup.exe`, macOS는 `dmg`에만 동봉).
+
+macOS 빌드에서는 **`church_check-<버전>-mac-arm64.dmg`**도 같은 루트에 생성된다(`hdiutil`, macOS 기본 내장). 운영 창(`church_check.app`)까지 담긴 **첫 설치용** 포장이고, zip은 갱신용이다.
 
 Windows 빌드 머신에는 **설치 마법사**(`church_check-<버전>-win-setup.exe`, 소스는 `installer.nsi`)도 같은 루트에 생성된다. `%LOCALAPPDATA%\church_check`에 깔고 시작 메뉴에 `church_check` 폴더를 등록하며(ProgramFiles는 최초 실행이 `config.json`·`data/`를 못 써서 UAC가 걸린다), 설치 중 입력용·관리자 암호를 받아 `church_check.exe --setpw <input|admin> <암호>`로 `config.json`을 미리 만든다. 대상 PC에서는 node·npm 설치 필요가 없다(실행파일에 Node 런타임이 들어 있다). 제거는 제어판 프로그램 목록에서 하고, 설치 파일이 넣지 않은 `config.json`·`data/`는 지우지 않는다. 빌드 머신에 `electron`(devDependency)이 있으면 운영 창(`electron/` + `shell/`)을 함께 동봉한다 — 없으면 `서버시작.vbs` 폴백으로 설치되고 setup.exe 크기가 작게 나온다.
 
@@ -108,7 +112,7 @@ Windows 빌드 머신에는 **설치 마법사**(`church_check-<버전>-win-setu
 npm run build:exe
 gh release create v0.1.0 church_check-0.1.0-win-setup.exe church_check-0.1.0-win.zip --title "v0.1.0" --notes "..."
 # 이미 있는 릴리스에 추가(예: mac 빌드를 나중에 올릴 때)
-gh release upload v0.1.0 church_check-0.1.0-mac-arm64.zip
+gh release upload v0.1.0 church_check-0.1.0-mac-arm64.zip church_check-0.1.0-mac-arm64.dmg
 ```
 Windows·macOS 는 각 OS 에서 빌드해 **같은 릴리스에 자산**을 올린다. 버전은 `package.json` 의 `version` 을 따르므로, 새 버전을 낼 때 그 값을 먼저 올린다.
 
@@ -119,7 +123,7 @@ Windows·macOS 는 각 OS 에서 빌드해 **같은 릴리스에 자산**을 올
 4. 서버를 닫을 때는 운영 창의 **서버 멈춤**(시작 메뉴의 `church_check 서버 멈춤`도 같은 동작). 터널 자식(cloudflared)까지 함께 멈춘다. 폰 접속 QR은 운영 창의 **폰 접속(QR)** 버튼으로 창이 열리고(QR 이미지가 화면에 표시된다), 관리자 로그인이 되어 있으면 바로 QR가 보인다 — 로그인되어 있지 않으면 그 창에서 먼저 로그인하면 QR 화면으로 이어진다.
 5. 새 버전은 운영 창의 **업데이트**(먼저 서버를 멈추고 GitHub 릴리스의 zip을 받아 실행파일·자산과 **운영 창 코드**를 교체 — `config.json`·`data/` 보존) 또는 같은 setup.exe를 다시 실행. 릴리스가 아직 없거나 새 자산이 없으면 **최신입니다**로 표시된다(실패가 아니다). zip에는 Electron 실행파일이 들어 있지 않다(창이 실행 중이면 잠겨 있어 교체할 수 없다) — Electron 자체가 바뀌면 setup.exe를 다시 설치한다. 암호를 바꿀 때도 운영 창에서 **암호 저장**을 누른다(서버를 먼저 멈추고 `config.json`에 저장한다).
 
-macOS나 setup.exe 없는 경우: 자기 OS 용 zip을 받아 ** 반드시 압축을 풀고** 폴더의 `서버실행.command`를 실행한다(zip 안에서 바로 실행하면 임시 폴더에서 돌아가 `config.json`·`data/`가 엉뚱한 곳에 생긴다).
+macOS 받는 사람 안내: 릴리스의 `*-mac-arm64.dmg`를 받아 열고 **`설치.command`를 더블클릭**하면 `~/Applications/church_check`에 설치되고 입력용·관리자 암호를 그때 묻는다(Windows 마법사와 같은 순서, node·npm 설치 불필요). 설치 완료 후 운영 창(`church_check.app`)이 열리고, 콘솔 창 모드로 쓰려면 `서버실행.command`를 더블클릭한다. dmg 안에서 바로 실행하면 읽기 전용이라 `config.json`·`data/`가 만들어지지 않는다(`서버실행.command`가 먼저 안내한다). 첫 실행에 Gatekeeper 경고가 날 수 있어 실행파일을 우클릭 → **열기** 로 1회 허용한다. 같은 `설치.command`를 다시 실행하면 기존 `config.json`·`data/`는 그대로 두고 실행파일·자산만 교체한다(암호 질문은 건너뜁니다). 운영 창은 Windows와 같은 버튼(서버 시작·멈춤·업데이트·암호 저장·출석 화면·폰 접속 QR)을 제공한다. 새 버전은 운영 창의 **업데이트**가 zip을 받아 실행파일·자산만 교체한다(`config.json`·`data/` 보존) — `church_check.app`은 zip에 없으므로 운영 창 자체는 dmg를 다시 열어 `설치.command`를 실행해 갱신한다. zip만 받는 경우에도 ** 반드시 압축을 풀고** 폴더의 `서버실행.command`를 실행한다(zip 안에서 바로 실행하면 임시 폴더에서 돌아가 `config.json`·`data/`가 엉뚱한 곳에 생긴다).
 
 **PDF는 PC에 설치된 Chrome/Edge를 사용**한다(Windows는 Edge 기본 탑재, macOS는 Chrome 등 필요). 실행파일에 Chromium을 넣지 않아 용량을 줄였다. 표준 경로에 없으면 `config.json` 의 `chromePath` 로 지정한다.
 
@@ -166,6 +170,8 @@ macOS나 setup.exe 없는 경우: 자기 OS 용 zip을 받아 ** 반드시 압�
 
 새 버전에 문제가 있으면 서버를 끄고 **`복구.bat`** 을 실행해 3의 백업을 고른다. DB와 실행파일이 함께 그때로 돌아간다 — DB만 되돌리면 새 실행파일이 그 DB로는 켜지지 않는다. 복구 직전 상태는 `backup\<날짜-시각>-before-restore\` 로 먼저 남으므로 복구도 되돌릴 수 있다.
 
+macOS는 같은 순서를 `.command` 판본으로 실행한다: 전체 설치는 dmg의 `설치.command`(암호를 그때 묻고 `~/Applications/church_check`에 설치), 갱신은 운영 창의 **업데이트**(`업데이트.command`가 zip으로 실행파일·자산만 교체 — `config.json`·`data/` 보존), 백업·복구·마이그레이션은 `백업.command` · `복구.command` · `마이그레이션.command`, 실행은 `서버실행.command`. 운영 창(`church_check.app`)은 zip에 없으므로 dmg를 다시 열어 `설치.command`를 실행해 갱신한다.
+
 ### 마이그레이션 주의 사항
 DB 스키마의 버전은 `data/church.db` 안에 적혀 있고(`user_version`), 실행파일마다 필요한 버전이 정해져 있다. 버전을 올리는 일이 마이그레이션이다.
 
@@ -178,6 +184,7 @@ DB 스키마의 버전은 `data/church.db` 안에 적혀 있고(`user_version`),
 
 ### 백업
 - 관리자 → **전체 백업 다운로드** 로 DB 스냅샷(`.db`)을 받는다.
+- 그 스냅샷은 관리자 → **백업 파일 복원** 으로 되돌린다. 서버가 켜진 상태에서도 작동하고, 구버전 스키마 백업도 복원된다 — 복원 전에 스키마를 지금 버전까지 올리며 지우거나 빠지는 일을 확인 화면에 미리 보여 준다(지우는 출석과 빠지는 승격 시점은 날짜·이름까지 적는다). 구버전 방문자 행은 모두 방문 줄로 남고, 연락처·동선이 들어 있는 사람은 새가족 등록정보로 옮겨진다(사람은 연락처로 묶고 연락처가 없으면 이름·생년·성별로 묶는다 — 둘 다 적히지 않은 행은 같은 이름이면 합쳐진다). 지금 실행파일보다 새 스키마의 백업은 거부된다. 되돌리기 직전 상태는 `backup\<시각>-before-restore\` 에 먼저 남는다.
 - 서버를 끈 상태라면 운영 폴더의 **`백업.bat`** 으로 `backup\` 에 남기고 **`복구.bat`** 으로 되돌린다(위 「업데이트」 참고). 두 스크립트는 서버가 켜져 있으면 실행을 거부한다. `backup\` 에는 출석 데이터가 들어 있으므로 다른 사람에게 폴더를 넘길 때 함께 넘기지 않는다.
 - 권장: `data/` 폴더(또는 release 전체)를 OneDrive/Google Drive 동기화 폴더에 두면 자동 백업이 된다. 매주 PDF도 그 자체로 스냅샷 역할을 한다.
 

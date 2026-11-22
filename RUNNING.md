@@ -96,8 +96,9 @@ npx tsx src/tools/gen-sample.ts sample-roster.xlsx
 - **미리보기(HTML)**: 브라우저에서 격자 레이아웃을 바로 확인(PDF 안 만들고 빠르게 눈으로 검수).
 - **PDF 다운로드**: 실제 A4 PDF. 속 단위 격자(속장 생년순 배치, 속장·부속장 이름 회색)와 **새가족·군인·방문·출석합계** 섹션이 자동 분리된다. 인원이 많아 7pt 미만으로 작아지면 자동으로 여러 장.
 
-### 관리 → 전체 백업 다운로드
+### 관리 → 전체 백업 다운로드 · 백업 파일 복원
 - 현재 DB 스냅샷(`.db`)을 내려받는다. 다른 곳에 열어 데이터가 온전한지 확인 가능.
+- **백업 파일 복원**에서 그 `.db`를 올려 지금 DB를 되돌린다. 서버가 켜진 채로 작동하고, 구버전 스키마 백업은 스키마를 함께 올리며 지우거나 빠지는 일을 날짜·이름까지 미리 보여 준다. 직전 상태는 `backup\<시각>-before-restore\` 에 남는다.
 
 ### 관리 → 폰 접속(QR)
 - 서버가 자동으로 연 cloudflared 터널의 **접속 URL과 QR 이미지**를 보여준다. 폰으로 스캔하거나 링크를 공유하면 된다.
@@ -140,13 +141,14 @@ Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
   Where-Object { $_.CommandLine -like '*church_check*' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 ```
-배포용 exe로 띄운 경우엔 `church_check.exe` 를 작업 관리자에서 끝내거나, 위 명령의 `node.exe` 를 `church_check.exe` 로 바꿔 실행한다.
+배포용 실행파일로 띄운 경우엔 Windows는 `church_check.exe`를 작업 관리자에서 끝내거나 위 명령의 `node.exe`를 `church_check.exe`로 바꿔 실행한다. macOS는 `pkill -x church_check`로 멈춘다 — `-x`로 잡아야 운영 창(`church_check.app`)을 함께 죽이지 않는다(`-f church_check`는 창까지 잡으므로 금지). 배포판의 `서버멈춤.command`가 같은 명령을 대신 실행한다.
 
 ### cloudflared 터널
 이제 터널은 **서버가 자식 프로세스로 자동 실행**하므로, 위처럼 서버를 정상 종료하면 대개 함께 내려간다. 강제 종료 등으로 남아 있으면 직접 정리:
 ```powershell
 Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force
 ```
+macOS는 `pkill -f cloudflared`(배포판의 `서버멈춤.command`가 함께 실행한다).
 터널을 내리면 그 `https://….trycloudflare.com` 주소는 **즉시 무효**가 된다. 다시 열면 새 주소가 발급되므로, 실제 운영에선 매주 새 주소를 QR로 공유한다.
 
 ### 확인
@@ -154,7 +156,7 @@ Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force
 ```powershell
 netstat -ano | findstr :3000
 ```
-아무것도 안 나오면 서버가 완전히 내려간 것이다.
+macOS는 `lsof -i:3000`. 아무것도 안 나오면 서버가 완전히 내려간 것이다.
 
 ## 자주 겪는 것
 - **PDF가 안 만들어짐**: Chrome/Edge 경로를 못 찾는 경우. `config.json` 의 `chromePath` 에 브라우저 실행 파일 전체 경로를 넣는다. (Windows: `msedge.exe`/`chrome.exe` · macOS: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`)
