@@ -7,7 +7,8 @@ const path = require('node:path');
 
 const isWin = process.platform === 'win32';
 // 설치 폴더({app}) = shell의 상위 폴더. electron.exe는 {app}\electron, appPath는 {app}\shell.
-const dir = process.env.CHURCH_DIR || path.resolve(__dirname, '..');
+// macOS는 .app 번들 안(Contents/Resources/app)에서 돌아 실행파일 폴더가 4단계 위다.
+const dir = process.env.CHURCH_DIR || path.resolve(__dirname, isWin ? '..' : '../../../..');
 const exe = isWin ? 'church_check.exe' : './church_check';
 let server = null;
 let pageWin = null;
@@ -65,17 +66,17 @@ function setPassword(which, pw) {
 }
 
 function update() {
-  if (!isWin) return '[중단] 업데이트는 Windows 에서만 같습니다 (업데이트.ps1).';
+  if (!isWin && process.platform !== 'darwin') return '[중단] 업데이트는 Windows/macOS 에서만 같습니다.';
   stop();
-  if (!existsSync(path.join(dir, '업데이트.ps1'))) return `[중단] 업데이트.ps1 을 찾을 수 없습니다: ${dir}`;
-  const r = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '업데이트.ps1'], {
-    cwd: dir,
-    windowsHide: true,
-    encoding: 'utf8',
-  });
+  const script = isWin ? '업데이트.ps1' : '업데이트.command';
+  if (!existsSync(path.join(dir, script))) return `[중단] ${script} 을 찾을 수 없습니다: ${dir}`;
+  // macOS는 업데이트.command가 zip을 풀어 실행파일·자산만 교체한다. 운영 창(.app)은 dmg 재복사로만 갱신된다.
+  const r = isWin
+    ? spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], { cwd: dir, windowsHide: true, encoding: 'utf8' })
+    : spawnSync('bash', [script], { cwd: dir, encoding: 'utf8' });
   const out = `${r.stdout || ''}${r.stderr || ''}`.trim();
-  if (r.error) return `[중단] powershell 실행 실패: ${r.error.message}`;
-  // 업데이트.ps1 exit code: 0=교체 완료, 2=릴리스 없음(최신), 그 외=실패
+  if (r.error) return `[중단] ${script} 실행 실패: ${r.error.message}`;
+  // 업데이트 스크립트 exit code: 0=교체 완료, 2=릴리스 없음(최신), 그 외=실패
   if (r.status === 2) return '최신입니다 — 교체할 새 릴리스가 없습니다.';
   if (r.status === 0) return out.replace('Update done:', '업데이트 완료:') || '업데이트 완료';
   return `[중단] 업데이트 실패 (exit=${r.status})\n${out}`;

@@ -13,3 +13,11 @@ build/
 .cache/
 church_check-*.zip
 church_check-*-setup.exe
+
+# 루트에 남은 실행 스크립트 사본 — 배포 kit의 원본은 scripts/release-kit에 있다
+/서버실행.bat
+/백업.bat
+/복구.bat
+/마이그레이션.bat
+/업데이트.bat
+/업데이트.ps1

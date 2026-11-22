@@ -191,8 +191,14 @@ pause
 } else {
   const startCommand = `#!/bin/bash
 cd "$(dirname "$0")"
+# dmg(읽기 전용 볼륨) 안에서 바로 실행하면 config.json·data/ 를 만들 수 없다.
+if ! [ -w "$PWD" ]; then
+  echo "[중단] 압축 안에 그대로 실행했습니다. 폴더를 복사(예: ~/Applications/church_check)한 뒤 그 폴더에서 실행하세요."
+  read -n1 -rp "아무 키나 누르면 창이 닫힙니다..."
+  exit 1
+fi
 # 다운로드로 받았을 때 붙는 Gatekeeper 격리 속성 해제(있으면)
-xattr -dr com.apple.quarantine "./church_check" "./cloudflared" 2>/dev/null
+xattr -dr com.apple.quarantine "./church_check" "./cloudflared" "./church_check.app" 2>/dev/null
 echo "church_check 서버를 시작합니다..."
 echo "  - 최초 실행이면 입력용/관리자 암호를 물어봅니다."
 echo "  - 폰 접속용 QR이 아래에 표시됩니다."
@@ -206,6 +212,12 @@ read -n1 -rp "아무 키나 누르면 창이 닫힙니다..."
   const startPath = resolve(out, launcher);
   writeFileSync(startPath, startCommand);
   chmodSync(startPath, 0o755);
+  // 백업·복구·마이그레이션·멈춤·업데이트·설치는 macOS용 .command 판본(scripts/release-kit). LF 유지: bash는 \r를 인자로 섞는다.
+  for (const f of ['설치.command', '백업.command', '복구.command', '마이그레이션.command', '업데이트.command', '서버멈춤.command']) {
+    const target = resolve(out, f);
+    writeFileSync(target, readFileSync(resolve(root, 'scripts', 'release-kit', f), 'utf8').replace(/\r?\n/g, '\n'));
+    chmodSync(target, 0o755);
+  }
 }
 
 // If this release folder was ever used to run the server, it now holds real
@@ -216,11 +228,14 @@ console.log('[+] packaging zip...');
 const zipPath = leaks.length ? null : packageZip();
 
 console.log('[+] bundling electron shell...');
-const hasElectron = isWin ? bundleElectronShell() : false;
+const hasElectron = bundleElectronShell();
 
 console.log('[+] building installer...');
 const setupPath = isWin ? buildInstaller() : null;
-if (!isWin) console.log('   macOS용 setup 은 macOS 에서 빌드하세요 (SEA 크로스 컴파일 불가).');
+if (!isWin) console.log('   macOS는 setup 대신 dmg를 만듭니다(운영 창 .app 포함). Windows용 setup.exe는 Windows에서 빌드하세요.');
+
+console.log('[+] packaging dmg...');
+const dmgPath = isWin || leaks.length ? null : packageDmg();
 
 console.log('[+] cleaning intermediates...');
 rmSync(work, { recursive: true, force: true });
@@ -235,10 +250,11 @@ function packageZip() {
   const stage = resolve(work, pkgName);
   const zip = resolve(root, `${pkgName}.zip`);
   cpSync(out, stage, { recursive: true });
-  // electron/ 은 zip에서 제외한다: 운영 창 실행파일은 창이 살아 있는 동안 잠겨 있어 교체가 안 된다.
-  // 창 코드(shell/ )는 zip에 넣는다 — 재시작하면 새 코드가 적용된다. Electron 버전 변경은 setup.exe 재설치.
+  // electron/ 과 church_check.app 은 zip에서 제외한다: 운영 창 실행파일은 창이 살아 있는 동안 잠겨 있어 교체가 안 된다.
+  // 창 코드(shell/ )는 zip에 넣는다 — 재시작하면 새 코드가 적용된다. Electron 버전 변경은 setup.exe 재설치(mac은 dmg 재복사).
   cpSync(resolve(root, 'shell'), resolve(stage, 'shell'), { recursive: true });
   rmSync(resolve(stage, 'electron'), { recursive: true, force: true });
+  rmSync(resolve(stage, 'church_check.app'), { recursive: true, force: true });
   rmSync(zip, { force: true });
   if (isWin) {
     execFileSync('powershell', [
@@ -255,21 +271,69 @@ function packageZip() {
   return zip;
 }
 
-// Electron 운영 창 껍질을 release 폴더에 동봉한다. zip에는 electron을 넣지 않는다 — packageZip이
-// stage에서 electron/ 을 지운다(이전 빌드의 잔여가 release/ 에 남아 있어도 제외된다).
+// Electron 운영 창 껍질을 release 폴더에 동봉한다. zip에는 운영 창 실행파일을 넣지 않는다 — packageZip이
+// stage에서 electron/ 과 church_check.app 을 지운다(이전 빌드의 잔여가 release/ 에 남아 있어도 제외된다).
 // shortcut: electron 미동봉 시 setup.exe는 서버시작.vbs 런처로 폴백 (installer.nsi의 HAS_ELECTRON)
 function bundleElectronShell() {
   const dist = resolve(root, 'node_modules', 'electron', 'dist');
-  const has = existsSync(resolve(dist, 'electron.exe'));
-  if (has) {
-    cpSync(dist, resolve(out, 'electron'), { recursive: true });
-    console.log('   electron/ 동봉 (운영 창)');
-  } else {
-    console.warn('   [warn] node_modules/electron/dist/electron.exe 를 찾지 못했습니다 — 운영 창 없이 vbs 런처로 폴백합니다.');
-    console.warn('   [warn] npm install 한 번(electron devDependency) 하면 다음 빌드부터 운영 창이 설치됩니다.');
+  if (isWin) {
+    const has = existsSync(resolve(dist, 'electron.exe'));
+    if (has) {
+      cpSync(dist, resolve(out, 'electron'), { recursive: true });
+      console.log('   electron/ 동봉 (운영 창)');
+    } else {
+      console.warn('   [warn] node_modules/electron/dist/electron.exe 를 찾지 못했습니다 — 운영 창 없이 vbs 런처로 폴백합니다.');
+      console.warn('   [warn] npm install 한 번(electron devDependency) 하면 다음 빌드부터 운영 창이 설치됩니다.');
+    }
+    cpSync(resolve(root, 'shell'), resolve(out, 'shell'), { recursive: true });
+    return has;
   }
-  cpSync(resolve(root, 'shell'), resolve(out, 'shell'), { recursive: true });
-  return has;
+  return bundleMacApp(dist);
+}
+
+// macOS 운영 창: Electron.app을 church_check.app으로 고쳐 번들 안(Contents/Resources/app)에 shell/ 을 넣는다.
+// 실행파일 폴더는 .app에서 4단계 위(main.cjs의 dir) — dmg를 열면 읽기 전용이라 반드시 폴더를 복사해 쓴다.
+// 창 코드 갱신은 dmg 재복사로만 적용된다(번들 안을 수정하면 ad-hoc 서명이 깨진다).
+// shortcut: ad-hoc 서명(notarize 없음) → 첫 실행 시 우클릭→열기 1회 허용 필요
+function bundleMacApp(dist) {
+  const electronApp = resolve(dist, 'Electron.app');
+  if (!existsSync(resolve(electronApp, 'Contents/MacOS/Electron'))) {
+    console.warn('   [warn] node_modules/electron/dist/Electron.app 를 찾지 못했습니다 — 운영 창 없이 서버실행.command 로 폴백합니다.');
+    console.warn('   [warn] macOS에서 npm install 한 번(electron devDependency) 하면 다음 빌드부터 운영 창이 dmg에 들어갑니다.');
+    return false;
+  }
+  const app = resolve(out, 'church_check.app');
+  rmSync(app, { recursive: true, force: true });
+  cpSync(electronApp, app, { recursive: true });
+  // 기본 환영 앱(app.asar)을 우리 셸로 대체한다 — Electron은 Resources/app의 package.json main을 실행한다.
+  rmSync(resolve(app, 'Contents/Resources/app.asar'), { force: true });
+  cpSync(resolve(root, 'shell'), resolve(app, 'Contents/Resources/app'), { recursive: true });
+  const plist = resolve(app, 'Contents/Info.plist');
+  for (const [key, value] of [['CFBundleName', 'church_check'], ['CFBundleDisplayName', 'church_check'], ['CFBundleIdentifier', 'kr.church.check.app']]) {
+    execFileSync('/usr/libexec/PlistBuddy', ['-c', `Set :${key} ${value}`, plist], { stdio: 'inherit' });
+  }
+  execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' });
+  chmodSync(resolve(app, 'Contents/MacOS/Electron'), 0o755);
+  console.log('   church_check.app 동봉 (운영 창)');
+  return true;
+}
+
+// macOS 첫 설치는 zip으로는 운영 창(.app)이 담기지 않는다 — dmg로 폴더째 포장한다.
+// hdiutil은 macOS 전용이라 SEA와 같은 크로스 빌드 제약이 있다.
+function packageDmg() {
+  const { version } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+  const target = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const pkgName = `church_check-${version}-mac-${target}`;
+  const stage = resolve(work, `${pkgName}-dmgsrc`);
+  const dmg = resolve(root, `${pkgName}.dmg`);
+  rmSync(stage, { recursive: true, force: true });
+  cpSync(out, stage, { recursive: true });
+  rmSync(dmg, { force: true });
+  execFileSync('hdiutil', ['create', '-volname', pkgName, '-srcfolder', stage, '-ov', '-format', 'UDZO', dmg], { stdio: 'inherit' });
+  rmSync(stage, { recursive: true, force: true });
+  const mb = (readFileSync(dmg).length / 1048576).toFixed(1);
+  console.log(`   ${pkgName}.dmg (${mb} MB)`);
+  return dmg;
 }
 
 // Inno Setup 설치 마법사: release 폴더를 %LOCALAPPDATA%\church_check 에 까는 setup.exe.
@@ -321,6 +385,7 @@ console.log(`  ${binName} · ${launcher} · public/ · template/ · config.examp
 console.log(`Hand this folder over as-is; the user runs ${launcher}.`);
 if (zipPath) console.log(`Or upload the zip: gh release create v${JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version} "${zipPath}"`);
 if (setupPath) console.log(`Or upload the installer: gh release upload v<버전> "${setupPath}" — 비개발자는 setup.exe 하나로 설치 끝(node·npm 설치 불필요)`);
+if (dmgPath) console.log(`Or upload the dmg: gh release upload v<버전> "${dmgPath}" — macOS 첫 설치는 dmg를 열어 폴더를 ~/Applications 에 복사한 뒤 church_check.app 또는 서버실행.command 실행(node·npm 설치 불필요)`);
 console.log('First run: the app prompts for input/admin passwords and writes config.json.');
 
 if (leaks.length) {

@@ -29,7 +29,7 @@ function loadConfig(): AppConfig {
 
 export const config = loadConfig();
 
-// Locate an installed Chromium-based browser (Edge ships with Windows).
+// Locate an installed Chromium-based browser (Edge ships with Windows, macOS has none by default).
 const WINDOWS_BROWSER_PATHS = [
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
   'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
@@ -37,9 +37,17 @@ const WINDOWS_BROWSER_PATHS = [
   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
 ];
 
+const MACOS_BROWSER_PATHS = [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+];
+
+const BROWSER_PATHS = process.platform === 'darwin' ? MACOS_BROWSER_PATHS : WINDOWS_BROWSER_PATHS;
+
 export function resolveChromePath(): string {
   if (config.chromePath && existsSync(config.chromePath)) return config.chromePath;
-  const found = WINDOWS_BROWSER_PATHS.find((p) => existsSync(p));
+  const found = BROWSER_PATHS.find((p) => existsSync(p));
   if (!found) {
     throw new Error(
       'No Chrome/Edge found. Install Chrome or set "chromePath" in config.json.',

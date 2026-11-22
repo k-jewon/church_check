@@ -1,0 +1,42 @@
+name: build-mac
+
+# macOS 산출물(church_check · church_check.app · .dmg)은 Mac에서만 만든다 —
+# SEA 크로스 컴파일 불가, codesign·lipo·hdiutil이 macOS 전용. Mac이 없으면 이 워크플로우가 빌드한다.
+# Windows 산출물(setup.exe)은 Windows에서 빌드해야 하므로 이 워크플로우에는 넣지 않는다.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 올릴 릴리스 태그 (비우면 package.json 버전의 v<버전>)
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency: mac-build
+
+jobs:
+  mac:
+    runs-on: macos-latest # Apple Silicon 러너 → 산출물도 arm64 (Intel용은 Intel 러너 필요)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci # electron devDependency가 darwin arm64 dist를 내려받아 .app에 들어간다
+      - run: npm run build:exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-release
+          path: |
+            church_check-*-mac-*.zip
+            church_check-*-mac-*.dmg
+      - name: 릴리스에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ inputs.tag }}"
+          [ -z "$tag" ] && tag="v$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" --notes "macOS arm64 (GitHub Actions macos-latest)"
+          gh release upload "$tag" church_check-*-mac-*.zip church_check-*-mac-*.dmg --overwrite
