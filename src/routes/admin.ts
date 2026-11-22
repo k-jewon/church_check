@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
-import { readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { getDb, DB_PATH } from '../db/index.js';
+import { LATEST_VERSION } from '../db/migrate.js';
+import { applyBackup, inspectBackup, upgradeBackup, upgradeSteps, type BackupSummary } from '../db/restore.js';
 import { alertScript, html, page, raw } from '../views/layout.js';
 import {
   countMembers,
@@ -75,6 +77,7 @@ adminRoutes.get('/', (c) => {
         <li><a href="/admin/template">명단 템플릿 내려받기</a></li>
         <li><a href="/admin/report">출석부 PDF 만들기</a></li>
         <li><a href="/admin/backup">전체 백업 다운로드</a></li>
+        <li><a href="/admin/restore">백업 파일 복원</a></li>
         <li><a href="/admin/tunnel">폰 접속(QR)</a></li>
       </ul>
     </div>`;
@@ -455,6 +458,98 @@ adminRoutes.get('/backup', (c) => {
     } catch {
       /* ignore */
     }
+  }
+});
+
+// ---- restore (apply a downloaded .db snapshot, server stays running) ----
+// 올린 파일은 고정 이름의 임시로 저장해 확인 단계까지 유지한다. 경로를 받지 않으므로 경로 조작이 불가능하다.
+const RESTORE_TMP = resolve(dirname(DB_PATH), 'restore-tmp.db');
+const RESTORE_WORD = 'RESTORE';
+
+function visitsNow(): number {
+  return (getDb().prepare('SELECT COUNT(*) AS n FROM visit_log').get() as { n: number }).n;
+}
+
+adminRoutes.get('/restore', (c) => {
+  const body = html`
+    <div class="card">
+      <h1>백업 파일 복원</h1>
+      <p><a href="/admin/backup">전체 백업 다운로드</a>로 받은 <code>.db</code> 파일을 올리면 지금 DB를 그 백업의 상태로 되돌립니다. 서버가 켜진 상태에서도 작동합니다.</p>
+      <p>구버전 스키마의 백업도 복원할 수 있습니다. 복원 전에 스키마를 지금 버전까지 올리며, 지우거나 바꾸는 일을 확인 화면에서 미리 보여 줍니다. 지금 실행파일보다 새 스키마의 백업은 거부됩니다.</p>
+      <p class="muted">되돌리기 직전 상태는 <code>backup\\&lt;시각&gt;-before-restore\\</code>에 먼저 남으므로 복구.bat으로 되돌릴 수 있습니다.</p>
+      <form method="post" action="/admin/restore" enctype="multipart/form-data">
+        <label>백업 파일<input type="file" name="file" accept=".db" required /></label>
+        <button type="submit">올리기</button>
+      </form>
+    </div>`;
+  return c.html(page({ title: '백업 파일 복원', section: 'admin', body }));
+});
+
+adminRoutes.post('/restore', async (c) => {
+  const body = await c.req.parseBody();
+  const file = body['file'];
+  if (!(file instanceof File)) return c.html(errorPage('파일이 없습니다.', '/admin/restore'), 400);
+  writeFileSync(RESTORE_TMP, Buffer.from(await file.arrayBuffer()));
+  let backup: BackupSummary;
+  try {
+    backup = inspectBackup(RESTORE_TMP);
+  } catch (err) {
+    try {
+      unlinkSync(RESTORE_TMP);
+    } catch {
+      /* ignore */
+    }
+    return c.html(errorPage(err instanceof Error ? err.message : String(err), '/admin/restore'), 400);
+  }
+  const now = { members: countMembers(), attendance: countAttendance(), visits: visitsNow() };
+  const steps = upgradeSteps(RESTORE_TMP);
+  const upgradeNote = steps.length
+    ? html`
+        <p>백업의 스키마가 v${backup.version}입니다. 복원 전에 지금 버전(v${LATEST_VERSION})까지 올립니다. 각 단계가 하는 일:</p>
+        <ul>${steps.map((s) => html`<li>v${s.version}: ${s.describe}</li>`)}</ul>`
+    : '';
+  const confirmBody = html`
+    <div class="card">
+      <h1>복원 확인</h1>
+      <p>올린 백업: 명단 <strong>${backup.members}</strong>명 · 출석 <strong>${backup.attendance}</strong>건 · 방문 기록 <strong>${backup.visits}</strong>건</p>
+      <p>지금 DB: 명단 <strong>${now.members}</strong>명 · 출석 <strong>${now.attendance}</strong>건 · 방문 기록 <strong>${now.visits}</strong>건</p>
+      ${upgradeNote}
+      <p class="error">복원하면 지금 DB가 백업의 상태로 바뀌고 되돌릴 수 없습니다. 직전 상태는 백업 폴더의 <code>*-before-restore</code>에 남습니다.</p>
+      <form method="post" action="/admin/restore/confirm">
+        <label>확인 문구에 <code>${RESTORE_WORD}</code> 를 입력<input name="confirm" placeholder="${RESTORE_WORD}" /></label>
+        <button type="submit" class="danger">복원</button>
+      </form>
+      <a href="/admin/restore">다시 고르기</a>
+    </div>`;
+  return c.html(page({ title: '복원 확인', section: 'admin', body: confirmBody }));
+});
+
+adminRoutes.post('/restore/confirm', async (c) => {
+  const body = await c.req.parseBody();
+  if (String(body.confirm) !== RESTORE_WORD) return c.html(errorPage('확인 문구가 일치하지 않습니다.', '/admin/restore'), 400);
+  if (!existsSync(RESTORE_TMP)) return c.html(errorPage('올린 백업 파일이 없습니다. 다시 업로드하세요.', '/admin/restore'), 400);
+  try {
+    // 올린 파일을 먼저 업그레이드한 뒤 스왑한다. 업그레이드가 실패하면 운영 DB는 전혀 건드리지 않는다.
+    const fromVersion = inspectBackup(RESTORE_TMP).version;
+    upgradeBackup(RESTORE_TMP);
+    const summary = applyBackup(RESTORE_TMP);
+    unlinkSync(RESTORE_TMP);
+    const upgradeLine =
+      fromVersion < LATEST_VERSION
+        ? html`<p>백업의 스키마를 v${fromVersion}에서 v${LATEST_VERSION}로 올리며 복원했습니다.</p>`
+        : '';
+    const done = html`
+      <div class="card">
+        <h1>복원 완료</h1>
+        <p>백업의 상태로 되돌렸습니다: 명단 <strong>${summary.members}</strong>명 · 출석 <strong>${summary.attendance}</strong>건 · 방문 기록 <strong>${summary.visits}</strong>건</p>
+        ${upgradeLine}
+        <p class="muted">되돌리기 직전 상태는 <code>backup\\*-before-restore\\</code>에 있습니다. 더 되돌리려면 복구.bat를 쓰세요.</p>
+        <a href="/admin">관리로</a>
+      </div>`;
+    return c.html(page({ title: '복원 완료', section: 'admin', body: done }));
+  } catch (err) {
+    // 올린 파일은 남아 있으니 확인 재시도나 다시 고르기가 가능합니다.
+    return c.html(errorPage(err instanceof Error ? err.message : String(err), '/admin'), 500);
   }
 });
 

@@ -26,13 +26,19 @@ export function getDb(): DatabaseSync {
   return instance;
 }
 
-/** DB 파일을 스키마 확인 없이 연다. `--migrate` 만 쓴다. */
-export function openDbFile(): DatabaseSync {
-  mkdirSync(dirname(DB_PATH), { recursive: true });
-  const db = new DatabaseSync(DB_PATH);
+/** DB 파일을 스키마 확인 없이 연다. `--migrate`와 백업 복원(파일 스왑 후 재열기)이 쓴다. */
+export function openDbFile(path = DB_PATH): DatabaseSync {
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA foreign_keys = ON');
   return db;
+}
+
+/** 현재 연결을 닫는다. DB 파일을 교체하려면 열던 연결을 먼저 닫아야 한다(Windows는 열린 파일을 덮어쓰지 못한다). */
+export function closeDb(): void {
+  instance?.close();
+  instance = null;
 }
 
 /** Swap in another connection. For tests: `useDb(new DatabaseSync(':memory:'))`. */

@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS visitor (
 `;
 
 // v2 — 스키마 재설계 (구간 2). 신분(stage)과 속(sok)이 다른 축이라는 도메인 정정을 담는다.
-// 기존 행은 버린다: 지금 든 것은 개발용 합성 샘플뿐이고 실 명단은 아직 적재되지 않았다.
+// SCHEMA_V2_SQL 자체는 표를 다시 만든다. 행이 있는 v1 DB는 마이그레이션 단계(migrate.ts)가
+// 새 스키마로 옮긴다(구버전 백업 지원, 소유자 요청 2026-11-22).
 // 근거: context/wayfinder/tickets/12-방문-새가족-등록-경로-통합.md
 export const SCHEMA_V2_SQL = `
 DROP TABLE IF EXISTS attendance;
@@ -64,6 +65,7 @@ CREATE TABLE member (
 
 -- 새가족 등록정보. member(stage='새가족')와 1:1이며 개인정보가 모이는 유일한 자리다.
 -- 이름·생년은 member와 중복이므로 들지 않고, 방문일은 이 정보를 받는 시점과 무관하므로 없다.
+-- 구버전 백업 마이그레이션 예외: 승격된 성도에도 붙인다(연락처를 잃지 않기 위해). 새가족 목록과 승격 화면은 stage만 본다.
 CREATE TABLE newfamily_profile (
   member_id  INTEGER PRIMARY KEY REFERENCES member(id) ON DELETE CASCADE,
   phone      TEXT,
