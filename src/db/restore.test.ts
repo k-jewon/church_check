@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeDb, getDb, useDb } from './index.js';
@@ -13,7 +13,7 @@ function cleanup(dir: string): void {
   // Windows가 닫힌 DB 파일을 잠시 잠글 수 있어서 몇 번 다시 시도한다.
   for (let i = 0; i < 10; i++) {
     try {
-      cleanup(dir);
+      rmSync(dir, { recursive: true, force: true });
       return;
     } catch {
       /* 다시 시도 */
@@ -21,9 +21,12 @@ function cleanup(dir: string): void {
   }
 }
 
+let snapshotSeq = 0;
 function snapshotOf(members: number, dir: string): string {
-  const src = join(dir, 'src.db');
-  const snap = join(dir, 'snap.db');
+  // 고정 이름은 두 번 만들면 VACUUM INTO가 기존 파일에 실패하므로 호출 번호를 붙인다.
+  const tag = ++snapshotSeq;
+  const src = join(dir, `src${tag}.db`);
+  const snap = join(dir, `snap${tag}.db`);
   const db = new DatabaseSync(src);
   ensureCurrent(db);
   for (let i = 0; i < members; i++) {
@@ -53,6 +56,17 @@ test('inspectBackup: DB가 아닌 파일과 지금보다 새 스키마 백업은
     const junk = join(dir, 'junk.db');
     writeFileSync(junk, 'not a database');
     assert.throws(() => inspectBackup(junk), /SQLite DB 파일/);
+
+    // 우리 표가 없는 SQLite 파일(다른 프로그램의 DB)은 빈 백업으로 스왑될 수 없다.
+    const foreign = join(dir, 'foreign.db');
+    const fdb = new DatabaseSync(foreign);
+    fdb.exec('CREATE TABLE unrelated (id INTEGER PRIMARY KEY, x TEXT)');
+    fdb.close();
+    assert.throws(() => inspectBackup(foreign), /church_check의 표/);
+
+    const blank = join(dir, 'blank.db');
+    new DatabaseSync(blank).close();
+    assert.throws(() => inspectBackup(blank), /church_check의 표/);
 
     const snap = snapshotOf(2, dir);
     const db = new DatabaseSync(snap);
@@ -119,14 +133,20 @@ test('applyBackup: 직전 상태를 백업에 남기고 DB를 백업 파일로 �
     assert.deepEqual(summary, { version: 3, members: 2, attendance: 0, visits: 0 });
     assert.equal(memberCount(getDb()), 2);
 
-    const folder = readdirSync(join(dir, 'backup')).find((f) => f.endsWith('-before-restore'));
-    assert.ok(folder);
-    const before = join(dir, 'backup', folder, 'data', 'church.db');
-    assert.ok(existsSync(before));
-    const bd = new DatabaseSync(before);
-    const kept = memberCount(bd);
-    bd.close();
-    assert.equal(kept, 5);
+    // 같은 초 안에 두 번 복원해도 스냅샷 이름이 겹치지 않는다(두 번째도 직전 상태를 남긴다).
+    applyBackup(snapshotOf(3, dir), target, join(dir, 'backup'));
+    assert.equal(memberCount(getDb()), 3);
+
+    // 두 스냅샷이 모두 남는다: 첫 복원 직전 상태(5명)와 두 번째 복원 직전 상태(2명).
+    const folders = readdirSync(join(dir, 'backup')).filter((f) => f.endsWith('-before-restore'));
+    assert.equal(folders.length, 2);
+    const kept = folders.map((f) => {
+      const bd = new DatabaseSync(join(dir, 'backup', f, 'data', 'church.db'));
+      const n = memberCount(bd);
+      bd.close();
+      return n;
+    });
+    assert.deepEqual(kept.sort(), [2, 5]);
   } finally {
     closeDb();
     cleanup(dir);

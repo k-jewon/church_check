@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { copyFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { DB_PATH, closeDb, getDb, openDbFile, useDb } from './index.js';
-import { isEmpty, LATEST_VERSION, migrate, pendingSteps, userVersion } from './migrate.js';
+import { LATEST_VERSION, migrate, pendingSteps, userVersion } from './migrate.js';
 
 export type BackupSummary = { version: number; members: number; attendance: number; visits: number };
 
@@ -19,7 +19,11 @@ export function inspectBackup(file: string): BackupSummary {
   try {
     db = new DatabaseSync(file);
     // node:sqlite는 첫 조회 때 헤더를 읽으므로 '열리는 파일'과 'DB 아닌 파일'이 여기서 갈린다.
-    if (isEmpty(db)) throw new Error('SQLite DB로 읽히지 않거나 표가 없습니다. 관리자 → 전체 백업 다운로드에서 받은 .db 파일을 올리세요.');
+    const names = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name));
+    // 우리 표가 없는 SQLite 파일(다른 프로그램의 DB)은 빈 백업처럼 스왑되어 운영 데이터를 지운다.
+    if (!names.has('member') && !names.has('visit_log') && !names.has('visitor')) {
+      throw new Error('church_check의 표가 없는 SQLite 파일입니다. 관리자 → 전체 백업 다운로드에서 받은 .db 파일을 올리세요.');
+    }
     const v = userVersion(db);
     if (v > LATEST_VERSION) {
       throw new Error(`백업의 스키마가 v${v}입니다. 지금 실행파일은 v${LATEST_VERSION}까지 다룹니다. 이 백업은 더 새로운 실행파일로 복원해야 합니다.`);
@@ -71,7 +75,11 @@ export function applyBackup(file: string, dbPath = DB_PATH, backupRoot = resolve
   if (summary.version !== LATEST_VERSION) {
     throw new Error(`백업의 스키마가 v${summary.version}입니다. 운영 DB에 넣기 전에 upgradeBackup으로 지금 버전(v${LATEST_VERSION})까지 올려야 합니다.`);
   }
-  const snapshot = resolve(backupRoot, `${localStamp()}-before-restore`, 'data', 'church.db');
+  // 같은 초 안에 두 번 복원하면 이름이 겹친다(VACUUM INTO는 기존 파일에 실패한다) — 번호를 붙인다.
+  const stamp = localStamp();
+  let folder = resolve(backupRoot, `${stamp}-before-restore`);
+  for (let n = 2; existsSync(folder); n++) folder = resolve(backupRoot, `${stamp}-${n}-before-restore`);
+  const snapshot = resolve(folder, 'data', 'church.db');
   mkdirSync(dirname(snapshot), { recursive: true });
   getDb().exec(`VACUUM INTO '${snapshot.replace(/'/g, "''")}'`);
 
