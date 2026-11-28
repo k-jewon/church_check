@@ -1,6 +1,6 @@
 {
   "name": "church_check",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "교회 청년부 출석 프로그램 (속 단위 출석 입력 + A4 격자 PDF)",

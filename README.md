@@ -110,9 +110,9 @@ Windows 빌드 머신에는 **설치 마법사**(`church_check-<버전>-win-setu
 
 ```
 npm run build:exe
-gh release create v0.1.0 church_check-0.1.0-win-setup.exe church_check-0.1.0-win.zip --title "v0.1.0" --notes "..."
+gh release create v0.2.0 church_check-0.2.0-win-setup.exe church_check-0.2.0-win.zip --title "v0.2.0" --notes "..."
 # 이미 있는 릴리스에 추가(예: mac 빌드를 나중에 올릴 때)
-gh release upload v0.1.0 church_check-0.1.0-mac-arm64.zip church_check-0.1.0-mac-arm64.dmg
+gh release upload v0.2.0 church_check-0.2.0-mac-arm64.zip church_check-0.2.0-mac-arm64.dmg
 ```
 Windows·macOS 는 각 OS 에서 빌드해 **같은 릴리스에 자산**을 올린다. 버전은 `package.json` 의 `version` 을 따르므로, 새 버전을 낼 때 그 값을 먼저 올린다.
 
